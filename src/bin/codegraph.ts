@@ -470,9 +470,18 @@ program
   .option('-i, --index', 'Deprecated: indexing now runs by default; flag accepted for backward compatibility')
   .option('-f, --force', 'Initialize even if the path looks like your home directory or a filesystem root')
   .option('-v, --verbose', 'Show detailed worker lifecycle and memory info')
-  .action(async (pathArg: string | undefined, options: { index?: boolean; force?: boolean; verbose?: boolean }) => {
+  .option('--dry-run', 'Preview which files would be indexed without creating or modifying anything')
+  .action(async (pathArg: string | undefined, options: { index?: boolean; force?: boolean; verbose?: boolean; dryRun?: boolean }) => {
     const projectPath = path.resolve(pathArg || process.cwd());
     const clack = await importESM('@clack/prompts');
+
+    // Dry-run: just scan and print the result, skip everything else.
+    if (options.dryRun) {
+      clack.intro('Dry-run: previewing indexed files');
+      await runDryRunScan(projectPath);
+      clack.outro('Dry-run complete — nothing was created or modified');
+      return;
+    }
 
     clack.intro('Initializing CodeGraph');
 
@@ -613,8 +622,15 @@ program
   .option('-f, --force', 'Index even if the path looks like your home directory or a filesystem root')
   .option('-q, --quiet', 'Suppress progress output')
   .option('-v, --verbose', 'Show detailed worker lifecycle and memory info')
-  .action(async (pathArg: string | undefined, options: { force?: boolean; quiet?: boolean; verbose?: boolean }) => {
+  .option('--dry-run', 'Preview which files would be indexed without modifying anything')
+  .action(async (pathArg: string | undefined, options: { force?: boolean; quiet?: boolean; verbose?: boolean; dryRun?: boolean }) => {
     const projectPath = resolveProjectPath(pathArg);
+
+    // Dry-run: just scan and print, skip everything else.
+    if (options.dryRun) {
+      await runDryRunScan(projectPath);
+      return;
+    }
 
     try {
       // Don't (re)index your home directory / a filesystem root (#845). --force
@@ -1434,6 +1450,53 @@ function printFileTree(
   };
 
   renderNode(root, '', true, 0);
+}
+
+/**
+ * Dry-run: scan the project and print which files/folders would be indexed,
+ * without creating or modifying any data. Shared by `init --dry-run` and
+ * `index --dry-run`.
+ */
+async function runDryRunScan(projectPath: string): Promise<void> {
+  const { scanDirectoryAsync } = await import('../extraction/index');
+
+  console.log(chalk.bold(`\nDry-run: files that would be indexed under ${projectPath}\n`));
+
+  const files: string[] = [];
+  const startTime = Date.now();
+  await scanDirectoryAsync(projectPath, (_current, file) => {
+    files.push(file);
+  });
+  const duration = Date.now() - startTime;
+
+  if (files.length === 0) {
+    info('No source files found to index.');
+    return;
+  }
+
+  // Group files by their parent directory
+  const dirMap = new Map<string, number>();
+  for (const f of files) {
+    const dir = path.dirname(f);
+    dirMap.set(dir, (dirMap.get(dir) || 0) + 1);
+  }
+
+  // Sort by file count descending, then by path
+  const sorted = [...dirMap.entries()].sort((a, b) => {
+    const diff = b[1] - a[1];
+    return diff !== 0 ? diff : a[0].localeCompare(b[0]);
+  });
+
+  // Print directory summary
+  const pathPad = Math.min(Math.max(...sorted.map(([d]) => d.length)) + 2, 60);
+  for (const [dir, count] of sorted) {
+    const label = dir === '.' ? '(root)' : dir + '/';
+    console.log(`  ${label.padEnd(pathPad)} ${chalk.cyan(formatNumber(count) + ' files')}`);
+  }
+
+  console.log(chalk.dim('\n' + '─'.repeat(pathPad + 14)));
+  console.log(`  Total: ${chalk.bold(formatNumber(files.length))} files across ${sorted.length} directories`);
+  console.log(chalk.dim(`  Scan completed in ${formatDuration(duration)}\n`));
 }
 
 /**

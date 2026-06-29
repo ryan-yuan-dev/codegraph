@@ -594,11 +594,39 @@ function findIgnoredEmbeddedRepos(repoDir: string, includeIgnored: Ignore | null
   if (!includeIgnored) return [];
   const defaults = defaultsOnlyIgnore();
   const repos: string[] = [];
+  // Track which includeIgnored-matched directory roots we've already scanned,
+  // so a partially-tracked parent is checked only once even when multiple
+  // child dirs are listed as gitignored.
+  const scannedParent = new Set<string>();
+
   for (const dir of listIgnoredDirs(repoDir)) {
     if (defaults.ignores(dir)) continue;
-    if (!includeIgnored.ignores(normalizePath(prefix + dir))) continue;
+    const fullPath = normalizePath(prefix + dir);
+    if (!includeIgnored.ignores(fullPath)) continue;
     repos.push(...findNestedGitRepos(path.join(repoDir, dir), dir));
+
+    // A gitignored directory with SOME tracked files (e.g. a git submodule
+    // whose parent repo also tracks a few files directly) won't appear in
+    // listIgnoredDirs — git's `ls-files -o` only returns fully-untracked
+    // paths. When a child of such a dir DOES appear as gitignored (a deeper
+    // subdir that happens to be fully untracked) AND matches includeIgnored,
+    // walk UP the path chain to check if any ancestor has its own .git that
+    // was hidden from listIgnoredDirs by the tracked files.
+    const parts = fullPath.replace(/\/$/, '').split('/').filter(Boolean);
+    for (let i = parts.length - 1; i >= 1; i--) {
+      const candidate = parts.slice(0, i).join('/') + '/';
+      if (!includeIgnored.ignores(candidate)) break; // no longer under the include pattern
+      if (scannedParent.has(candidate)) break; // already checked this one
+      scannedParent.add(candidate);
+      const absDir = path.join(repoDir, ...parts.slice(0, i));
+      const cls = classifyGitDir(absDir);
+      if (cls === 'embedded') {
+        repos.push(candidate);
+      }
+      if (cls !== 'none') break; // worktree = skip, none = stop climbing
+    }
   }
+
   return repos;
 }
 
