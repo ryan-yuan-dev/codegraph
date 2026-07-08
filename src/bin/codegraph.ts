@@ -471,14 +471,15 @@ program
   .option('-f, --force', 'Initialize even if the path looks like your home directory or a filesystem root')
   .option('-v, --verbose', 'Show detailed worker lifecycle and memory info')
   .option('--dry-run', 'Preview which files would be indexed without creating or modifying anything')
-  .action(async (pathArg: string | undefined, options: { index?: boolean; force?: boolean; verbose?: boolean; dryRun?: boolean }) => {
+  .option('--max-depth <number>', 'Maximum directory depth to show (default: unlimited)')
+  .action(async (pathArg: string | undefined, options: { index?: boolean; force?: boolean; verbose?: boolean; dryRun?: boolean; maxDepth?: string }) => {
     const projectPath = path.resolve(pathArg || process.cwd());
     const clack = await importESM('@clack/prompts');
 
     // Dry-run: just scan and print the result, skip everything else.
     if (options.dryRun) {
       clack.intro('Dry-run: previewing indexed files');
-      await runDryRunScan(projectPath);
+      await runDryRunScan(projectPath, parseInt(options.maxDepth || '0', 10) || undefined);
       clack.outro('Dry-run complete — nothing was created or modified');
       return;
     }
@@ -623,12 +624,13 @@ program
   .option('-q, --quiet', 'Suppress progress output')
   .option('-v, --verbose', 'Show detailed worker lifecycle and memory info')
   .option('--dry-run', 'Preview which files would be indexed without modifying anything')
-  .action(async (pathArg: string | undefined, options: { force?: boolean; quiet?: boolean; verbose?: boolean; dryRun?: boolean }) => {
+  .option('--max-depth <number>', 'Maximum directory depth to show (default: unlimited)')
+  .action(async (pathArg: string | undefined, options: { force?: boolean; quiet?: boolean; verbose?: boolean; dryRun?: boolean; maxDepth?: string }) => {
     const projectPath = resolveProjectPath(pathArg);
 
     // Dry-run: just scan and print, skip everything else.
     if (options.dryRun) {
-      await runDryRunScan(projectPath);
+      await runDryRunScan(projectPath, parseInt(options.maxDepth || '0', 10) || undefined);
       return;
     }
 
@@ -1457,7 +1459,7 @@ function printFileTree(
  * without creating or modifying any data. Shared by `init --dry-run` and
  * `index --dry-run`.
  */
-async function runDryRunScan(projectPath: string): Promise<void> {
+async function runDryRunScan(projectPath: string, maxDepth?: number): Promise<void> {
   const { scanDirectoryAsync } = await import('../extraction/index');
 
   console.log(chalk.bold(`\nDry-run: files that would be indexed under ${projectPath}\n`));
@@ -1474,18 +1476,19 @@ async function runDryRunScan(projectPath: string): Promise<void> {
     return;
   }
 
-  // Group files by their parent directory
+  // Group files by directory, truncated to maxDepth if set
   const dirMap = new Map<string, number>();
   for (const f of files) {
     const dir = path.dirname(f);
-    dirMap.set(dir, (dirMap.get(dir) || 0) + 1);
+    const depth = dir === '.' ? 0 : dir.split('/').length;
+    const key = maxDepth && depth > maxDepth
+      ? dir.split('/').slice(0, maxDepth).join('/')
+      : dir;
+    dirMap.set(key, (dirMap.get(key) || 0) + 1);
   }
 
-  // Sort by file count descending, then by path
-  const sorted = [...dirMap.entries()].sort((a, b) => {
-    const diff = b[1] - a[1];
-    return diff !== 0 ? diff : a[0].localeCompare(b[0]);
-  });
+  // Sort alphabetically by directory path
+  const sorted = [...dirMap.entries()].sort((a, b) => a[0].localeCompare(b[0]));
 
   // Print directory summary
   const pathPad = Math.min(Math.max(...sorted.map(([d]) => d.length)) + 2, 60);
